@@ -1,0 +1,142 @@
+// Port of netmd-js netmd.js (NetMD class): the USB command transport.
+//
+// Control channel: vendor/interface requests — 0x01 reply-length query,
+// 0x80/0xff command OUT, 0x81/0xff reply IN. Bulk: IN 0x01, OUT 0x02.
+
+import 'dart:typed_data';
+
+import '../usb/libusb_bindings.dart';
+import '../usb/usb_device.dart';
+import 'utils.dart' show sleepMs;
+
+const int kBulkReadEndpoint = 0x01;
+const int kBulkWriteEndpoint = 0x02;
+
+// bmRequestType: vendor (0x40 type bits) | interface (0x01 recipient)
+// | direction. netmd-js uses WebUSB requestType/recipient semantics.
+const int kVendorIn = 0xC1;
+const int kVendorOut = 0x41;
+
+const int _readReplyRetryIntervalInMsec = 10;
+
+class ReplyLength {
+  ReplyLength(this.len, this.data);
+  final int len;
+  final Uint8List data;
+}
+
+class NetMdTransport {
+  NetMdTransport(this._manager, this.device);
+
+  final UsbManager _manager;
+  final NetMdUsbDevice device;
+  late final UsbDeviceHandle handle;
+  int interfaceIndex = 0;
+
+  String get deviceName => deviceId?.name ??
+      (device.productName.isNotEmpty ? device.productName : 'Unknown Device');
+
+  NetMdDeviceId? get deviceId => device.deviceId;
+  int get vendor => device.vendorId;
+  int get product => device.productId;
+
+  /// Mirrors netmd.js init(): open, select configuration 1, claim interface,
+  /// drain a pending reply.
+  Future<void> init() async {
+    handle = _manager.openDevice(device);
+    handle.setConfiguration(1);
+    handle.claimInterface(interfaceIndex);
+    final len = (await getReplyLength()).len;
+    if (len > 0) await readReply();
+  }
+
+  /// Mirrors netmd.js finalize(): release + close.
+  Future<void> finalize() async {
+    try {
+      handle.releaseInterface(interfaceIndex);
+      handle.close();
+    } catch (_) {
+      // best effort, like netmd.js
+    }
+  }
+
+  Future<ReplyLength> getReplyLength() async {
+    final data = handle.controlIn(
+      requestType: kVendorIn,
+      request: 0x01,
+      value: 0,
+      index: 0,
+      length: 4,
+    );
+    final len = data.length > 2 ? data[2] : 0;
+    return ReplyLength(len, data);
+  }
+
+  Future<void> sendCommand(Uint8List command, {bool factory = false}) async {
+    handle.controlOut(
+      requestType: kVendorOut,
+      request: factory ? 0xFF : 0x80,
+      value: 0,
+      index: 0,
+      data: command,
+    );
+  }
+
+  /// Polls reply length with doubling backoff (netmd.js _readReply).
+  Future<Uint8List> readReply({int? overrideLength, bool factory = false}) async {
+    int len;
+    if (overrideLength == null) {
+      var i = 0;
+      len = (await getReplyLength()).len;
+      while (len == 0) {
+        await sleepMs(_readReplyRetryIntervalInMsec * (1 << i));
+        len = (await getReplyLength()).len;
+        i++;
+      }
+    } else {
+      len = overrideLength;
+    }
+    final data = handle.controlIn(
+      requestType: kVendorIn,
+      request: factory ? 0xFF : 0x81,
+      value: 0,
+      index: 0,
+      length: len,
+    );
+    await getReplyLength();
+    return data;
+  }
+
+  Future<Uint8List> readBulk(int length,
+      {int chunksize = 0x10000,
+      void Function(int total, int done)? progress}) async {
+    final parts = <Uint8List>[];
+    var done = 0;
+    while (done < length) {
+      final res = handle.bulkIn(kBulkReadEndpoint,
+          (length - done) < chunksize ? length - done : chunksize);
+      if (res.isEmpty) throw NetMdTransportError('expected bulk data');
+      done += res.length;
+      progress?.call(length, done);
+      parts.add(res);
+    }
+    final total = parts.fold<int>(0, (a, b) => a + b.length);
+    final out = Uint8List(total);
+    var off = 0;
+    for (final p in parts) {
+      out.setRange(off, off + p.length, p);
+      off += p.length;
+    }
+    return out;
+  }
+
+  Future<int> writeBulk(Uint8List data) async =>
+      handle.bulkOut(kBulkWriteEndpoint, data);
+}
+
+class NetMdTransportError implements Exception {
+  NetMdTransportError(this.message);
+  final String message;
+  @override
+  String toString() => 'NetMdTransportError: $message';
+}

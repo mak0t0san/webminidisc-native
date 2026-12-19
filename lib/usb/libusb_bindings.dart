@@ -68,6 +68,9 @@ typedef _Open = int Function(Pointer<Void>, Pointer<Pointer<Void>>);
 typedef _CloseNative = Void Function(Pointer<Void>);
 typedef _Close = void Function(Pointer<Void>);
 
+typedef _ResetNative = Int32 Function(Pointer<Void>);
+typedef _Reset = int Function(Pointer<Void>);
+
 typedef _GetConfigurationNative = Int32 Function(
     Pointer<Void>, Pointer<Int32>);
 typedef _GetConfiguration = int Function(Pointer<Void>, Pointer<Int32>);
@@ -201,6 +204,9 @@ class UsbDeviceHandle {
   }
 
   void close() => _lib.close(_handle);
+
+  /// libusb_reset_device — clears device state (netmd-js finalize parity).
+  int reset() => _lib.reset(_handle);
 }
 
 class LibusbException implements Exception {
@@ -227,6 +233,7 @@ class LibusbBindings {
             'libusb_get_device_descriptor');
     _open = _lib.lookupFunction<_OpenNative, _Open>('libusb_open');
     _close = _lib.lookupFunction<_CloseNative, _Close>('libusb_close');
+    _reset = _lib.lookupFunction<_ResetNative, _Reset>('libusb_reset_device');
     _getConfiguration = _lib
         .lookupFunction<_GetConfigurationNative, _GetConfiguration>(
             'libusb_get_configuration');
@@ -286,6 +293,7 @@ class LibusbBindings {
   late final _GetDeviceDescriptor _getDeviceDescriptor;
   late final _Open _open;
   late final _Close _close;
+  late final _Reset _reset;
   late final _GetConfiguration _getConfiguration;
   late final _SetConfiguration _setConfiguration;
   late final _ClaimInterface _claimInterface;
@@ -331,6 +339,8 @@ class LibusbBindings {
       _getStringDescriptorAscii(handle, index, buf, len);
 
   void close(Pointer<Void> handle) => _close(handle);
+
+  int reset(Pointer<Void> handle) => _reset(handle);
 
   /// Enumerates all devices on the bus. Keep [DeviceList] alive while using
   /// the device pointers; call [free] when done.

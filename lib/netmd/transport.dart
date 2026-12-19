@@ -50,9 +50,10 @@ class NetMdTransport {
     if (len > 0) await readReply();
   }
 
-  /// Mirrors netmd.js finalize(): release + close.
+  /// Mirrors netmd.js finalize(): reset, release + close.
   Future<void> finalize() async {
     try {
+      handle.reset();
       handle.releaseInterface(interfaceIndex);
       handle.close();
     } catch (_) {

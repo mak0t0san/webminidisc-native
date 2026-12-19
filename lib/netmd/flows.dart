@@ -38,6 +38,27 @@ Future<DeviceStatus> getDeviceStatus(NetMDInterface mdIface) async {
 int countTracksInDisc(NetMdDisc disc) =>
     disc.groups.fold<int>(0, (acc, g) => acc + g.tracks.length);
 
+/// Port of netmd-js prepareDownload: wait for a usable disc state, clear
+/// any stale session, acquire, and disable new-track protection.
+Future<void> prepareDownload(NetMDInterface mdIface) async {
+  while (!const ['ready', 'discBlank']
+      .contains((await getDeviceStatus(mdIface)).state)) {
+    await sleepMs(200);
+  }
+  try {
+    await mdIface.sessionKeyForget();
+    await mdIface.leaveSecureSession();
+  } catch (_) {
+    // netmd-js logs and continues.
+  }
+  await mdIface.acquire();
+  try {
+    await mdIface.disableNewTrackProtection(1);
+  } catch (_) {
+    // netmd-js logs and continues.
+  }
+}
+
 List<NetMdTrack> getTracks(NetMdDisc disc) =>
     [for (final g in disc.groups) ...g.tracks];
 

@@ -707,7 +707,8 @@ class NetMDInterface {
     int pktSize,
     Stream<TrackPacket> packets,
     String hexSessionKey, {
-    void Function({int totalBytes, int writtenBytes})? progressCallback,
+    void Function({required int totalBytes, required int writtenBytes})?
+        progressCallback,
   }) async {
     if (hexSessionKey.length != 16) {
       throw NetMDError('Supplied Session Key length wrong');
@@ -757,8 +758,8 @@ class NetMDInterface {
     final replydata = utf8.decode(decrypted);
     return [
       res[0] as int,
-      replydata.substring(0, 8),
-      replydata.substring(12, 32),
+      tsSubstring(replydata, 0, 8),
+      tsSubstring(replydata, 12, 32),
     ];
   }
 
@@ -773,6 +774,18 @@ class NetMDInterface {
   Future<void> terminate() async {
     final query = formatQuery('1800 080046 f0030103 2a ff00');
     await sendQuery(query);
+  }
+
+  Future<void> acquire() async {
+    final query = formatQuery('ff 010c ffff ffff ffff ffff ffff ffff');
+    final reply = await sendQuery(query);
+    scanQuery(reply, 'ff 010c ffff ffff ffff ffff ffff ffff');
+  }
+
+  Future<void> release() async {
+    final query = formatQuery('ff 0100 ffff ffff ffff ffff ffff ffff');
+    final reply = await sendQuery(query);
+    scanQuery(reply, 'ff 0100 ffff ffff ffff ffff ffff ffff');
   }
 }
 

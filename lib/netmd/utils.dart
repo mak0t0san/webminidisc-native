@@ -295,3 +295,16 @@ String sanitizeFullWidthTitle(String title, {bool justRemap = false}) {
   }
   return decodeFromSJIS(sjisEncoded);
 }
+
+/// JS String.prototype.substring semantics (clamp to bounds, swap if
+/// start > end) — Dart's substring does neither.
+String tsSubstring(String s, int start, [int? end]) {
+  var a = start.clamp(0, s.length);
+  var b = (end ?? s.length).clamp(0, s.length);
+  if (a > b) {
+    final t = a;
+    a = b;
+    b = t;
+  }
+  return s.substring(a, b);
+}

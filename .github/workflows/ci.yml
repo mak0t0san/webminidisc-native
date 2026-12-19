@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  analyze-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  build:
+    needs: analyze-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            build-cmd: flutter build windows --release
+            artifact-dir: build/windows/x64/runner/Release
+            artifact-name: webminidisc-native-windows
+          - os: macos-latest
+            build-cmd: flutter build macos --release
+            artifact-dir: build/macos/Build/Products/Release
+            artifact-name: webminidisc-native-macos
+          - os: ubuntu-latest
+            build-cmd: flutter build linux --release
+            artifact-dir: build/linux/x64/release/bundle
+            artifact-name: webminidisc-native-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          channel: stable
+      - run: flutter pub get
+      - run: ${{ matrix.build-cmd }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.artifact-dir }}

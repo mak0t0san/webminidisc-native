@@ -1,0 +1,396 @@
+// Home screen: device picker → device panel (status, TOC, titles,
+// transport). Mirrors webminidisc's welcome + device views at M1 scope.
+
+import 'package:material_ui/material_ui.dart';
+
+import '../netmd/enums.dart';
+import '../netmd/models.dart';
+import '../netmd/utils.dart';
+import 'app_controller.dart';
+
+String _encodingLabel(Encoding e) => switch (e) {
+      Encoding.sp => 'SP',
+      Encoding.lp2 => 'LP2',
+      Encoding.lp4 => 'LP4',
+    };
+
+String _fmtTime(int frames) => formatTimeFromFrames(frames, frames: false);
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final AppController _ctl = AppController();
+
+  @override
+  void initState() {
+    super.initState();
+    _ctl.refreshDevices();
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _ctl,
+      builder: (context, _) {
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Web MiniDisc Pro (Native)'),
+            actions: [
+              if (_ctl.connState == ConnState.disconnected)
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  tooltip: 'Rescan devices',
+                  onPressed: _ctl.refreshDevices,
+                ),
+              if (_ctl.connState == ConnState.connected)
+                IconButton(
+                  icon: const Icon(Icons.eject),
+                  tooltip: 'Disconnect',
+                  onPressed: _ctl.disconnect,
+                ),
+            ],
+          ),
+          body: Column(
+            children: [
+              if (_ctl.error != null)
+                MaterialBanner(
+                  backgroundColor: Colors.red.shade900,
+                  content: Text(_ctl.error!),
+                  actions: [
+                    TextButton(
+                      onPressed: _ctl.clearError,
+                      child: const Text('DISMISS'),
+                    ),
+                  ],
+                ),
+              Expanded(
+                child: _ctl.connState == ConnState.connected
+                    ? _DevicePanel(ctl: _ctl)
+                    : _WelcomeView(ctl: _ctl),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _WelcomeView extends StatelessWidget {
+  const _WelcomeView({required this.ctl});
+
+  final AppController ctl;
+
+  @override
+  Widget build(BuildContext context) {
+    final devices = ctl.devices;
+    if (ctl.connState == ConnState.connecting) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (devices.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('No NetMD device found.'),
+            const SizedBox(height: 8),
+            const Text('Connect a device and rescan.'),
+          ],
+        ),
+      );
+    }
+    return ListView(
+      children: [
+        for (final d in devices)
+          ListTile(
+            leading: const Icon(Icons.album),
+            title: Text(d.deviceId?.name ?? d.productName),
+            subtitle: Text(
+                '${d.vendorId.toRadixString(16).padLeft(4, '0')}:'
+                '${d.productId.toRadixString(16).padLeft(4, '0')}'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => ctl.connect(d),
+          ),
+      ],
+    );
+  }
+}
+
+class _DevicePanel extends StatelessWidget {
+  const _DevicePanel({required this.ctl});
+
+  final AppController ctl;
+
+  @override
+  Widget build(BuildContext context) {
+    final device = ctl.device;
+    final status = ctl.status;
+    final disc = ctl.disc;
+    final busy = ctl.busy;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // --- device + status header ------------------------------------
+        Text(
+          device?.deviceId?.name ?? device?.productName ?? '',
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
+        if (ctl.netMdLevel != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('NetMD Level ${ctl.netMdLevel}',
+                style: Theme.of(context).textTheme.bodySmall),
+          ),
+        const SizedBox(height: 12),
+        if (status != null) _StatusCard(status: status, disc: disc),
+        const SizedBox(height: 12),
+
+        // --- disc title --------------------------------------------------
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                disc == null
+                    ? '—'
+                    : (disc.fullWidthTitle?.isNotEmpty == true
+                        ? disc.fullWidthTitle!
+                        : disc.title),
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.edit),
+              tooltip: 'Edit disc title',
+              onPressed: busy || disc == null
+                  ? null
+                  : () => _editDiscTitle(context, ctl, disc),
+            ),
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh TOC',
+              onPressed: busy ? null : ctl.refreshToc,
+            ),
+          ],
+        ),
+        if (disc != null)
+          Text(
+            '${_fmtTime(disc.leftFrames)} left of ${_fmtTime(disc.totalFrames)}'
+            '${disc.writeProtected ? '  (write protected)' : ''}'
+            '${disc.writable ? '' : '  (not writable)'}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (disc != null) ...[
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+              value: disc.totalFrames == 0
+                  ? 0
+                  : disc.usedFrames / disc.totalFrames),
+        ],
+        const SizedBox(height: 8),
+
+        // --- transport controls -----------------------------------------
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            IconButton(
+              icon: const Icon(Icons.skip_previous),
+              tooltip: 'Previous track',
+              onPressed: busy ? null : ctl.previousTrack,
+            ),
+            IconButton(
+              icon: const Icon(Icons.play_arrow),
+              tooltip: 'Play',
+              onPressed: busy ? null : ctl.play,
+            ),
+            IconButton(
+              icon: const Icon(Icons.pause),
+              tooltip: 'Pause',
+              onPressed: busy ? null : ctl.pause,
+            ),
+            IconButton(
+              icon: const Icon(Icons.skip_next),
+              tooltip: 'Next track',
+              onPressed: busy ? null : ctl.nextTrack,
+            ),
+            const SizedBox(width: 24),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.delete_sweep),
+              label: const Text('Erase disc'),
+              onPressed: busy ? null : ctl.eraseDisc,
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        // --- track table -------------------------------------------------
+        if (disc == null)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else
+          for (final group in disc.groups) ...[
+            if (group.title != null && group.title!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Text('Group: ${group.title}',
+                    style: Theme.of(context).textTheme.titleSmall),
+              ),
+            for (final t in group.tracks)
+              _TrackRow(track: t, busy: busy, ctl: ctl),
+          ],
+      ],
+    );
+  }
+}
+
+class _StatusCard extends StatelessWidget {
+  const _StatusCard({required this.status, this.disc});
+
+  final DeviceStatus status;
+  final NetMdDisc? disc;
+
+  @override
+  Widget build(BuildContext context) {
+    final time = status.time;
+    final timeStr = time == null
+        ? ''
+        : '${time.minute.toString().padLeft(2, '0')}:'
+            '${time.second.toString().padLeft(2, '0')}:'
+            '${time.frame.toString().padLeft(3, '0')}';
+    return Card(
+      child: ListTile(
+        leading: Icon(status.discPresent ? Icons.album : Icons.album_outlined),
+        title: Text('Disc: ${status.discPresent ? 'present' : 'none'}'),
+        subtitle: Text(
+          'State: ${status.state}'
+          '${status.track != null ? '  Track: ${status.track}' : ''}'
+          '${timeStr.isNotEmpty ? '  Pos: $timeStr' : ''}',
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackRow extends StatelessWidget {
+  const _TrackRow({required this.track, required this.busy, required this.ctl});
+
+  final NetMdTrack track;
+  final bool busy;
+  final AppController ctl;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      dense: true,
+      leading: Text('${track.index + 1}',
+          style: Theme.of(context).textTheme.bodyMedium),
+      title: Text(track.title),
+      subtitle: track.fullWidthTitle == null || track.fullWidthTitle!.isEmpty
+          ? null
+          : Text(track.fullWidthTitle!,
+              style: Theme.of(context).textTheme.bodySmall),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${_encodingLabel(track.encoding)} '
+            '${track.channel == Channels.stereo ? 'ST' : 'MONO'}  '
+            '${_fmtTime(track.durationFrames)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          if (track.isProtected)
+            const Padding(
+              padding: EdgeInsets.only(left: 4),
+              child: Icon(Icons.lock, size: 14),
+            ),
+          IconButton(
+            icon: const Icon(Icons.edit, size: 16),
+            tooltip: 'Edit track title',
+            onPressed: busy
+                ? null
+                : () => _editTrackTitle(context, ctl, track),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _editDiscTitle(
+    BuildContext context, AppController ctl, NetMdDisc disc) async {
+  final hw = TextEditingController(text: disc.title);
+  final fw = TextEditingController(text: disc.fullWidthTitle ?? '');
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Disc title'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+              controller: hw,
+              decoration: const InputDecoration(labelText: 'Half-width')),
+          const SizedBox(height: 8),
+          TextField(
+              controller: fw,
+              decoration: const InputDecoration(labelText: 'Full-width')),
+        ],
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('CANCEL')),
+        FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('OK')),
+      ],
+    ),
+  );
+  if (ok == true) await ctl.setDiscTitles(hw.text, fw.text);
+}
+
+Future<void> _editTrackTitle(
+    BuildContext context, AppController ctl, NetMdTrack track) async {
+  final hw = TextEditingController(text: track.title);
+  final fw = TextEditingController(text: track.fullWidthTitle ?? '');
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('Track ${track.index + 1} title'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+              controller: hw,
+              decoration: const InputDecoration(labelText: 'Half-width')),
+          const SizedBox(height: 8),
+          TextField(
+              controller: fw,
+              decoration: const InputDecoration(labelText: 'Full-width')),
+        ],
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('CANCEL')),
+        FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('OK')),
+      ],
+    ),
+  );
+  if (ok == true) await ctl.setTrackTitles(track.index, hw.text, fw.text);
+}

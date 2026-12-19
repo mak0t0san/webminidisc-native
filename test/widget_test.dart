@@ -1,30 +1,36 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// App shell smoke test.
 
-import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 import 'package:webminidisc_native/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+  testWidgets('app shell renders', (WidgetTester tester) async {
+    await tester.pumpWidget(const WmdApp());
     await tester.pump();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Web MiniDisc Pro (Native)'), findsOneWidget);
+    // No device connected yet: welcome view with rescan affordance.
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+  });
+
+  // Requires a connected NetMD device (libusb from the package root).
+  testWidgets('device tile tap connects and lists the disc',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const WmdApp());
+    await tester.pump();
+    expect(find.text('Sony MZ-NE410/NF520D'), findsOneWidget);
+
+    await tester.tap(find.text('Sony MZ-NE410/NF520D'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.textContaining('Disc: present'), findsOneWidget);
+    expect(find.textContaining('Rebelution'), findsOneWidget);
+
+    // Unmount so the status poll timer is cancelled.
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

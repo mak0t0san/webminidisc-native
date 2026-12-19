@@ -46,3 +46,12 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Vendored native audio binaries — reproduce with `pwsh tool/fetch_binaries.ps1`
+# (sources/scripts/docs committed; see third_party/BINARIES.md)
+third_party/ffmpeg/win/ffmpeg.exe
+third_party/atracdenc/build/
+third_party/atracdenc/win/atracdenc.exe
+third_party/atrac3os/win/atrac3os.exe
+third_party/atrac3os/win/psp_at3tool.exe
+third_party/atrac3os/win/msvcr71.dll

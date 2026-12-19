@@ -1,3 +1,6 @@
 [submodule "reference/webminidisc"]
 	path = reference/webminidisc
 	url = https://github.com/asivery/webminidisc.git
+[submodule "third_party/atracdenc/src"]
+	path = third_party/atracdenc/src
+	url = https://github.com/dcherednik/atracdenc.git

@@ -22,6 +22,23 @@ jobs:
       - run: flutter analyze
       - run: flutter test
 
+  binaries:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: pwsh -NoProfile -File tool/fetch_binaries.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-audio-binaries
+          path: |
+            third_party/ffmpeg/win/ffmpeg.exe
+            third_party/atracdenc/win/atracdenc.exe
+            third_party/atrac3os/win/atrac3os.exe
+            third_party/atrac3os/win/psp_at3tool.exe
+            third_party/atrac3os/win/msvcr71.dll
+
   build:
     needs: analyze-test
     strategy:

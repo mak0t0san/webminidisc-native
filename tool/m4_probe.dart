@@ -93,6 +93,15 @@ Future<void> main(List<String> args) async {
     print('firmware: ram=${ram.length} sha256=${sha256Hex(ram)}');
     print('firmware: rom=${rom?.length} sha256=${sha256Hex(rom!)}');
     print('firmware: dram=${dumped.dram?.length}');
+    // 4 KB chunk shas (web GT parity: tool/gt_m4.mjs-style window eval).
+    for (var i = 0; i < ram.length; i += 0x1000) {
+      final end = i + 0x1000 < ram.length ? i + 0x1000 : ram.length;
+      print('fwchunk ram $i ${sha256Hex(Uint8List.sublistView(ram, i, end))}');
+    }
+    for (var i = 0; i < rom.length; i += 0x1000) {
+      final end = i + 0x1000 < rom.length ? i + 0x1000 : rom.length;
+      print('fwchunk rom $i ${sha256Hex(Uint8List.sublistView(rom, i, end))}');
+    }
   }
 
   await printToc(iface, 'pre-SPM');

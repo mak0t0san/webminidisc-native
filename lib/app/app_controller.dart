@@ -280,61 +280,69 @@ class AppController extends ChangeNotifier {
       {bool convert = false}) async {
     DownloadedFile? out;
     await _run(() async {
-      Uint8List data;
-      String ext;
+      // Status polling shares the transport reply FIFO (no asyncMutex port);
+      // pause it for the duration, like uploadAudio.
+      _pollTimer?.cancel();
       try {
-        final (format, bytes) = await download(
-          _iface!,
-          track,
-          progress: (total, done) {
-            _progressText = 'Downloading... $done/$total';
-            notifyListeners();
-          },
-        );
-        data = bytes;
-        ext = format == DiscFormat.spMono.value ||
-                format == DiscFormat.spStereo.value
-            ? 'aea'
-            : 'wav';
-      } on NetMDNotImplemented {
-        _progressText = 'Exploit download...';
-        notifyListeners();
-        // Web parity (NetMDUSBService.factory / NetMDInterface.factory): stop
-        // then auth the factory interface before reading the device code.
-        final factory = NetMDFactoryInterface(_transport!);
+        Uint8List data;
+        String ext;
         try {
-          await _iface!.stop();
-        } catch (_) {
-          /* Ignore */
-        }
-        await factory.auth();
-        final esm = await ExploitStateManager.create(_iface!, factory);
-        final best = getBestSuited('AtracRecovery', esm.device);
-        if (best == null) {
-          throw StateError(
-              'No AtracRecovery backend for ${esm.device.versionCode}');
-        }
-        final rec = switch (best) {
-          'CachedSectorBulkDownload' => CachedSectorBulkDownload(esm),
-          _ => throw StateError('Unknown AtracRecovery backend: $best'),
-        };
-        final result = await rec.downloadTrack(
+          final (format, bytes) = await download(
+            _iface!,
             track,
-            ({required read, required total, required action, sector}) {
-          _progressText = '$action $read/$total';
+            progress: (total, done) {
+              _progressText = 'Downloading... $done/$total';
+              notifyListeners();
+            },
+          );
+          data = bytes;
+          ext = format == DiscFormat.spMono.value ||
+                  format == DiscFormat.spStereo.value
+              ? 'aea'
+              : 'wav';
+        } on NetMDNotImplemented {
+          _progressText = 'Exploit download...';
           notifyListeners();
-        });
-        data = result.data;
-        ext = result.extension;
-      }
-      if (convert) {
-        _progressText = 'Converting...';
+          // Web parity (NetMDUSBService.factory / NetMDInterface.factory):
+          // stop then auth the factory interface before reading the device
+          // code.
+          final factory = NetMDFactoryInterface(_transport!);
+          try {
+            await _iface!.stop();
+          } catch (_) {
+            /* Ignore */
+          }
+          await factory.auth();
+          final esm = await ExploitStateManager.create(_iface!, factory);
+          final best = getBestSuited('AtracRecovery', esm.device);
+          if (best == null) {
+            throw StateError(
+                'No AtracRecovery backend for ${esm.device.versionCode}');
+          }
+          final rec = switch (best) {
+            'CachedSectorBulkDownload' => CachedSectorBulkDownload(esm),
+            _ => throw StateError('Unknown AtracRecovery backend: $best'),
+          };
+          final result = await rec.downloadTrack(track,
+              ({required read, required total, required action, sector}) {
+            _progressText = '$action $read/$total';
+            notifyListeners();
+          });
+          data = result.data;
+          ext = result.extension;
+        }
+        if (convert) {
+          _progressText = 'Converting...';
+          notifyListeners();
+        }
+        final bytes = convert ? await convertToWav(data, ext) : data;
+        out = DownloadedFile(ext, bytes);
+        _progressText = null;
         notifyListeners();
+      } finally {
+        _pollTimer = Timer.periodic(
+            const Duration(milliseconds: 500), (_) => _refreshStatus());
       }
-      final bytes = convert ? await convertToWav(data, ext) : data;
-      out = DownloadedFile(ext, bytes);
-      _progressText = null;
-      notifyListeners();
     });
     return out;
   }

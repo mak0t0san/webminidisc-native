@@ -211,7 +211,9 @@ class _DevicePanel extends StatelessWidget {
             OutlinedButton.icon(
               icon: const Icon(Icons.note_add),
               label: const Text('Add tracks'),
-              onPressed: busy || (disc?.writable ?? false)
+              // Web parity: the upload FAB is gated by the trackUpload
+              // capability, not by the disc writable flag.
+              onPressed: busy || disc == null
                   ? null
                   : () => _uploadDialog(context, ctl),
             ),
@@ -471,6 +473,11 @@ Future<void> _dumpTrackDialog(
   );
   if (save == null) return;
   await File(save.path).writeAsBytes(downloaded.data);
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Saved ${save.path}')),
+    );
+  }
 }
 
 /// M2 upload dialog: webminidisc convert-dialog scope — audio file +

@@ -79,15 +79,25 @@ class NetMdTransport {
   }
 
   Future<ReplyLength> getReplyLength() async {
-    final data = handle.controlIn(
-      requestType: kVendorIn,
-      request: 0x01,
-      value: 0,
-      index: 0,
-      length: 4,
-    );
-    final len = data.length > 2 ? data[2] : 0;
-    return ReplyLength(len, data);
+    for (var attempt = 0;; attempt++) {
+      try {
+        final data = handle.controlIn(
+          requestType: kVendorIn,
+          request: 0x01,
+          value: 0,
+          index: 0,
+          length: 4,
+        );
+        final len = data.length > 2 ? data[2] : 0;
+        return ReplyLength(len, data);
+      } on LibusbException catch (e) {
+        // -9 PIPE: EP0 wedge after certain factory commands. WebUSB recovers
+        // from halts on its own; libusb needs an explicit clear.
+        if (e.code != -9 || attempt >= 3) rethrow;
+        handle.clearHalt(0x81);
+        await sleepMs(_readReplyRetryIntervalInMsec);
+      }
+    }
   }
 
   Future<void> sendCommand(Uint8List command, {bool factory = false}) async {

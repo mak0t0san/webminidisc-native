@@ -299,8 +299,16 @@ class AppController extends ChangeNotifier {
       } on NetMDNotImplemented {
         _progressText = 'Exploit download...';
         notifyListeners();
-        final esm = await ExploitStateManager.create(
-            _iface!, NetMDFactoryInterface(_transport!));
+        // Web parity (NetMDUSBService.factory / NetMDInterface.factory): stop
+        // then auth the factory interface before reading the device code.
+        final factory = NetMDFactoryInterface(_transport!);
+        try {
+          await _iface!.stop();
+        } catch (_) {
+          /* Ignore */
+        }
+        await factory.auth();
+        final esm = await ExploitStateManager.create(_iface!, factory);
         final best = getBestSuited('AtracRecovery', esm.device);
         if (best == null) {
           throw StateError(

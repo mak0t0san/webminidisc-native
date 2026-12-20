@@ -44,17 +44,20 @@ class NetMdTransport {
   /// drain a pending reply.
   Future<void> init() async {
     handle = _manager.openDevice(device);
-    handle.setConfiguration(1);
-    handle.claimInterface(interfaceIndex);
     // A previously crashed run can leave endpoints stalled (-9 PIPE);
     // WebUSB recovers from halts on its own, libusb needs an explicit
-    // clear — and sometimes a full reset.
+    // clear — and sometimes a full reset, before claiming.
+    handle.reset();
+    handle.clearHalt(0);
+    handle.clearHalt(0x81);
+    handle.clearHalt(kBulkWriteEndpoint);
+    handle.setConfiguration(1);
+    handle.claimInterface(interfaceIndex);
     ReplyLength replyLength;
     try {
       replyLength = await getReplyLength();
     } on LibusbException catch (e) {
       if (e.code != -9 && e.code != -7) rethrow;
-      handle.reset();
       handle.clearHalt(0);
       handle.clearHalt(0x81);
       handle.clearHalt(kBulkWriteEndpoint);

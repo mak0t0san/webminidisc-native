@@ -55,3 +55,5 @@ third_party/atracdenc/win/atracdenc.exe
 third_party/atrac3os/win/atrac3os.exe
 third_party/atrac3os/win/psp_at3tool.exe
 third_party/atrac3os/win/msvcr71.dll
+third_party/keystone/build/
+third_party/keystone/win/ksasm.exe

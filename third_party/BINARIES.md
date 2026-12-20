@@ -149,3 +149,81 @@ tool `at3tool.exe` has it statically linked). The native path therefore uses:
 
 Compression vs test WAV (352,878 B): Sony 132 kbps → 33,792 B frames (10.4×);
 atracdenc 132 kbps → 36,888 B frames (9.6×).
+
+## keystone (ARM/THUMB assembler sidecar — `ksasm`)
+
+- **Source**: `https://github.com/keystone-engine/keystone.git` @ tag `0.9.2`
+  (`dc7932e`, "ChangeLog"), shallow clone, vendored as a git submodule at
+  `third_party/keystone/src/`. **No nested submodules** in 0.9.2 — `llvm/` is a
+  vendored tree (LLVM 3.9 subset: Support + MC + per-target MCTargetDesc; zero
+  `.td` files, no TableGen). webminidisc assembles exploit/MonoSPUpload ARM code
+  with keystone compiled to WASM (`netmd-exploits/dist/assembler/keystone-arm.js`,
+  emscripten); the native port uses the same engine via this sidecar.
+- **Local patch**: `third_party/keystone/patches/cmake4-compat.patch` — CMake 4
+  compat (CMP0051 `OLD` → `NEW` ×2; kstool `cmake_minimum_required` 2.8 → 3.5).
+  `tool/fetch_binaries.ps1` applies it idempotently.
+- **Build** (MSVC 19.52.37025 / VS 18, CMake 4.3.1-msvc1, from
+  `Launch-VsDevShell.ps1 -Arch amd64`; exact + idempotent via
+  `pwsh -NoProfile -File tool/fetch_binaries.ps1`):
+
+  ```powershell
+  cmake -S third_party/keystone/src -B third_party/keystone/build `
+        -G "Visual Studio 18 2026" -A x64 `
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+        "-DPYTHON_EXECUTABLE=<python 3>" `
+        "-DLLVM_TARGETS_TO_BUILD=ARM" `
+        "-DLLVM_NATIVE_ARCH=X86" `
+        "-DBUILD_SHARED_LIBS=OFF"
+  cmake --build third_party/keystone/build --config Release --target keystone
+  # static lib: third_party/keystone/build/llvm/lib/Release/keystone.lib (/MT)
+  cl /nologo /O2 /W3 /MT /std:c11 /D_CRT_SECURE_NO_WARNINGS `
+     /I third_party\keystone\src\include `
+     /Fe:third_party\keystone\win\ksasm.exe third_party\keystone\ksasm.c `
+     /link third_party\keystone\build\llvm\lib\Release\keystone.lib `
+     shell32.lib ws2_32.lib
+  ```
+
+  Gotchas: keystone's LLVM CMake requires **Python** at configure time
+  (llvm-build generates `LLVMBuild.cmake`; py3.15 works on the paths used);
+  `LLVM_NATIVE_ARCH` is never set by keystone's trimmed `llvm/CMakeLists.txt`
+  and llvm-build errors on an empty native target → pass `X86`;
+  `LLVM_TARGETS_TO_BUILD=ARM` trims the LLVM subset to ARM (ks.cpp registers
+  only what's enabled); `/link:` (colon) forwards the colon to the linker —
+  use a separate `/link` switch; pwsh splits unquoted `-D…=3.5` tokens.
+- **Output**: `third_party/keystone/win/ksasm.exe` — 1,427,968 bytes (x64, /MT,
+  statically links `keystone.lib` 6,160,572 bytes; no DLL).
+- **CLI surface** (`third_party/keystone/ksasm.c`, committed):
+
+  ```text
+  Usage: ksasm [--arch arm|arm64] [--mode <arm|thumb|N>] [--bigend]
+               [-o out.bin] [in.s]
+  ```
+
+  Reads Keystone assembly text (file arg or stdin) → `ks_asm(..., address=0)`
+  → raw machine code bytes to `-o` file or stdout (binary; `ksasm:` progress
+  line on stderr). `--mode`: `arm`/`a32` → `KS_MODE_ARM` (default, 32-bit
+  A32); `thumb`/`t16`/`t32`/`16` → `KS_MODE_THUMB`; `32` → `KS_MODE_ARM`;
+  any other integer = raw mode bitmask. `--bigend` ORs in
+  `KS_MODE_BIG_ENDIAN`. Errors → stderr (`ks_strerror`) + exit 1.
+- **Verify** — `tool/verify_keystone.mjs`, run **from `H:\GitHub\webminidisc`**
+  (resolves `netmd-exploits` from that checkout; needs `ksasm.exe` built):
+
+  ```powershell
+  cd H:\GitHub\webminidisc
+  node H:\GitHub\webminidisc-native\tool\verify_keystone.mjs
+  ```
+
+  Assembles the same snippets through the web WASM (`Keystone(ARCH_ARM,
+  MODE_ARM|MODE_THUMB)`, `asm(code, 0)`) and native ksasm, compares
+  byte-for-byte:
+
+  | Snippet | Mode | Bytes (web == native) |
+  | --- | --- | --- |
+  | `push {r3,r4,lr}` / `bx lr` | ARM | `18 40 2d e9 1e ff 2f e1` |
+  | `mov r0, #1` / `bx lr` | THUMB | `4f f0 01 00 70 47` |
+  | `nop` / `.word 0x12345678` / `bx lr` | ARM | `00 f0 20 e3 78 56 34 12 1e ff 2f e1` |
+
+  **ALL PASS** (+ bad-asm error path exits 1 with
+  `KS_ERR_ASM_INVALIDOPERAND (512)`; `--bigend` byte-reverses words).
+  Wrapper bug: netmd-exploits' `Keystone.close()` references bare `ERR_OK`
+  (ReferenceError) — verify script guards it.

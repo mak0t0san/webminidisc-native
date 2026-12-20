@@ -4,3 +4,6 @@
 [submodule "third_party/atracdenc/src"]
 	path = third_party/atracdenc/src
 	url = https://github.com/dcherednik/atracdenc.git
+[submodule "third_party/keystone/src"]
+	path = third_party/keystone/src
+	url = https://github.com/keystone-engine/keystone.git

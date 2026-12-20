@@ -9,10 +9,14 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../audio/atrac3os_encoder.dart';
+import '../audio/convert.dart';
 import '../audio/ffmpeg_encoder.dart';
 import '../audio/remote_encoder.dart';
 import '../audio/upload_encoder.dart';
+import '../exploits/exploit_state.dart';
+import '../exploits/exploits.dart';
 import '../netmd/enums.dart';
+import '../netmd/factory.dart';
 import '../netmd/flows.dart';
 import '../netmd/md_track.dart';
 import '../netmd/models.dart';
@@ -22,6 +26,13 @@ import '../netmd/utils.dart';
 import '../usb/usb_device.dart';
 
 enum ConnState { disconnected, connecting, connected }
+
+/// Downloaded track bytes + container extension ('aea' | 'wav').
+class DownloadedFile {
+  const DownloadedFile(this.extension, this.data);
+  final String extension;
+  final Uint8List data;
+}
 
 class AppController extends ChangeNotifier {
   UsbManager? _manager;
@@ -260,6 +271,65 @@ class AppController extends ChangeNotifier {
               const Duration(milliseconds: 500), (_) => _refreshStatus());
         }
       });
+
+  /// Download [track] from the disc (web downloadTracks parity): SP/SPM →
+  /// AEA, LP2/LP4 → ATRAC-WAVE; [convert] rewraps via ffmpeg. Decks without
+  /// a native saveTrack (0x30, e.g. MZ-NE410) fall back to the AtracRecovery
+  /// exploit (cached-sector DRAM dump + container headers).
+  Future<DownloadedFile?> downloadTrack(int track,
+      {bool convert = false}) async {
+    DownloadedFile? out;
+    await _run(() async {
+      Uint8List data;
+      String ext;
+      try {
+        final (format, bytes) = await download(
+          _iface!,
+          track,
+          progress: (total, done) {
+            _progressText = 'Downloading... $done/$total';
+            notifyListeners();
+          },
+        );
+        data = bytes;
+        ext = format == DiscFormat.spMono.value ||
+                format == DiscFormat.spStereo.value
+            ? 'aea'
+            : 'wav';
+      } on NetMDNotImplemented {
+        _progressText = 'Exploit download...';
+        notifyListeners();
+        final esm = await ExploitStateManager.create(
+            _iface!, NetMDFactoryInterface(_transport!));
+        final best = getBestSuited('AtracRecovery', esm.device);
+        if (best == null) {
+          throw StateError(
+              'No AtracRecovery backend for ${esm.device.versionCode}');
+        }
+        final rec = switch (best) {
+          'CachedSectorBulkDownload' => CachedSectorBulkDownload(esm),
+          _ => throw StateError('Unknown AtracRecovery backend: $best'),
+        };
+        final result = await rec.downloadTrack(
+            track,
+            ({required read, required total, required action, sector}) {
+          _progressText = '$action $read/$total';
+          notifyListeners();
+        });
+        data = result.data;
+        ext = result.extension;
+      }
+      if (convert) {
+        _progressText = 'Converting...';
+        notifyListeners();
+      }
+      final bytes = convert ? await convertToWav(data, ext) : data;
+      out = DownloadedFile(ext, bytes);
+      _progressText = null;
+      notifyListeners();
+    });
+    return out;
+  }
 
   @override
   void dispose() {

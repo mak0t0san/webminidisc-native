@@ -1,5 +1,7 @@
 // Port of netmd-js netmd-commands.js flows: device status, TOC listing,
-// title compilation/rewriting/renaming.
+// title compilation/rewriting/renaming, track download.
+
+import 'dart:typed_data';
 
 import 'enums.dart';
 import 'models.dart';
@@ -37,6 +39,47 @@ Future<DeviceStatus> getDeviceStatus(NetMDInterface mdIface) async {
 
 int countTracksInDisc(NetMdDisc disc) =>
     disc.groups.fold<int>(0, (acc, g) => acc + g.tracks.length);
+
+/// netmd-js `upload()` flow (device→host track download): saveTrackToArray +
+/// container header — SP/SPM → AEA (ATRAC1, 2048-byte header), LP2/LP4 →
+/// RIFF ATRAC-WAVE (60-byte header). Returns (discFormat, bytes).
+Future<(int, Uint8List)> download(
+  NetMDInterface mdIface,
+  int track, {
+  void Function(int total, int done)? progress,
+}) async {
+  final (format, frames, result) =
+      await mdIface.saveTrackToArray(track, progress: progress);
+  final Uint8List header;
+  if (format == DiscFormat.spStereo.value ||
+      format == DiscFormat.spMono.value) {
+    final title = await mdIface.getTrackTitle(track);
+    header = createAeaHeader(
+      name: title,
+      channels: format == DiscFormat.spStereo.value ? 2 : 1,
+      soundgroups: result.length ~/ 212,
+    );
+  } else {
+    header = createWavHeader(format, result.length);
+  }
+  return (format, concatUint8Lists([header, result]));
+}
+
+/// webminidisc createDownloadTrackName: "NN. title (fullWidth).ext".
+String createDownloadTrackName(NetMdTrack track, String extension) {
+  final index = (track.index + 1).toString().padLeft(2, '0');
+  final fw = track.fullWidthTitle;
+  String title;
+  if (track.title.isNotEmpty) {
+    title = '$index. ${track.title}';
+    if (fw != null && fw.isNotEmpty) title += ' ($fw)';
+  } else if (fw != null && fw.isNotEmpty) {
+    title = '$index. $fw';
+  } else {
+    title = '$index. No title';
+  }
+  return '$title.$extension';
+}
 
 /// Port of netmd-js prepareDownload: wait for a usable disc state, clear
 /// any stale session, acquire, and disable new-track protection.

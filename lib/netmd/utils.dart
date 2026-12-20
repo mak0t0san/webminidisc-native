@@ -1,8 +1,11 @@
 // Port of netmd-js utils.js helpers used by the NetMD layer:
-// time/frames, title sanitize/remap (jconv-based), half/full-width helpers.
+// time/frames, title sanitize/remap (jconv-based), half/full-width helpers,
+// AEA/WAV container header builders (download path).
 
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'enums.dart';
 import 'sjis.dart';
 
 Future<void> sleepMs(int msec) =>
@@ -17,6 +20,84 @@ Uint8List concatUint8Lists(List<Uint8List> parts) {
     offset += p.length;
   }
   return out;
+}
+
+/// netmd-js wordToByteArray (little-endian). Non-integral values truncate,
+/// exactly like JS `value & 0xff` chains.
+Uint8List wordToByteArrayLe(int value, int width) {
+  final b = Uint8List(width);
+  for (var i = 0; i < width; i++) {
+    b[i] = (value >> (8 * i)) & 0xff;
+  }
+  return b;
+}
+
+/// netmd-js createAeaHeader: 2048-byte AEA container header (ATRAC1/SP
+/// downloads). Layout: LE32 meta size (2048) | UTF-8 name + zero pad to 256
+/// | LE32 soundgroups | [channels, 0] | 8×LE32 flags | LE32 0 | LE32
+/// encrypted | LE32 groupstart | zero pad to 2048.
+Uint8List createAeaHeader({
+  String name = '',
+  int channels = 2,
+  int soundgroups = 1,
+  int groupstart = 0,
+  int encrypted = 0,
+  List<int>? flags,
+}) {
+  flags ??= List.filled(8, 0);
+  final encodedName = utf8.encode(name);
+  final header = concatUint8Lists([
+    wordToByteArrayLe(2048, 4),
+    Uint8List.fromList(encodedName),
+    Uint8List(256 - encodedName.length),
+    wordToByteArrayLe(soundgroups, 4),
+    Uint8List.fromList([channels, 0]),
+    for (var i = 0; i < 8; i++) wordToByteArrayLe(flags[i], 4),
+    wordToByteArrayLe(0, 4),
+    wordToByteArrayLe(encrypted, 4),
+    wordToByteArrayLe(groupstart, 4),
+  ]);
+  return concatUint8Lists([header, Uint8List(2048 - header.length)]);
+}
+
+/// netmd-js createWavHeader: 60-byte RIFF "ATRAC-WAVE" header wrapping raw
+/// ATRAC3 frames (LP downloads). lp2 → 192-byte frames (AT3@132), lp4 →
+/// 96-byte joint-stereo frames (AT3@66). Round-trips through
+/// getATRACWAVEncoding.
+Uint8List createWavHeader(int format, int bytes) {
+  final int bytesPerFrame;
+  final int jointStereo;
+  if (format == DiscFormat.lp2.value) {
+    bytesPerFrame = 192;
+    jointStereo = 0;
+  } else if (format == DiscFormat.lp4.value) {
+    bytesPerFrame = 96;
+    jointStereo = 1;
+  } else {
+    throw ArgumentError('Cannot create WAV header for disc type $format');
+  }
+  final bytesPerSecond = (bytesPerFrame * 44100) / 512;
+  return concatUint8Lists([
+    Uint8List.fromList('RIFF'.codeUnits),
+    wordToByteArrayLe(bytes + 60, 4),
+    Uint8List.fromList('WAVEfmt '.codeUnits),
+    wordToByteArrayLe(32, 4),
+    wordToByteArrayLe(0x270, 2), // ATRAC3
+    wordToByteArrayLe(2, 2), // Stereo
+    wordToByteArrayLe(44100, 4),
+    wordToByteArrayLe(bytesPerSecond.toInt(), 4),
+    wordToByteArrayLe(bytesPerFrame * 2, 2),
+    Uint8List.fromList([0, 0]),
+    wordToByteArrayLe(14, 2),
+    wordToByteArrayLe(1, 2),
+    wordToByteArrayLe(bytesPerFrame, 4),
+    wordToByteArrayLe(jointStereo, 2),
+    wordToByteArrayLe(jointStereo, 2),
+    wordToByteArrayLe(1, 2),
+    wordToByteArrayLe(0, 2),
+    Uint8List.fromList('data'.codeUnits),
+    wordToByteArrayLe(bytes, 4),
+  ]);
 }
 
 /// [time] is [hour, minute, second, frame]; 512 frames per second.

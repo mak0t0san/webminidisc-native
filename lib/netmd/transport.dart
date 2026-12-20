@@ -46,7 +46,21 @@ class NetMdTransport {
     handle = _manager.openDevice(device);
     handle.setConfiguration(1);
     handle.claimInterface(interfaceIndex);
-    final len = (await getReplyLength()).len;
+    // A previously crashed run can leave endpoints stalled (-9 PIPE);
+    // WebUSB recovers from halts on its own, libusb needs an explicit
+    // clear — and sometimes a full reset.
+    ReplyLength replyLength;
+    try {
+      replyLength = await getReplyLength();
+    } on LibusbException catch (e) {
+      if (e.code != -9 && e.code != -7) rethrow;
+      handle.reset();
+      handle.clearHalt(0);
+      handle.clearHalt(0x81);
+      handle.clearHalt(kBulkWriteEndpoint);
+      replyLength = await getReplyLength();
+    }
+    final len = replyLength.len;
     if (len > 0) await readReply();
   }
 
@@ -113,10 +127,19 @@ class NetMdTransport {
       void Function(int total, int done)? progress}) async {
     final parts = <Uint8List>[];
     var done = 0;
+    var emptyChunks = 0;
     while (done < length) {
       final res = handle.bulkIn(kBulkReadEndpoint,
           (length - done) < chunksize ? length - done : chunksize);
-      if (res.isEmpty) throw NetMdTransportError('expected bulk data');
+      if (res.isEmpty) {
+        // Zero-length IN packet: WebUSB hands netmd-js a (truthy) empty
+        // ArrayBuffer and the loop simply continues until data streams in.
+        if (++emptyChunks > 600) {
+          throw NetMdTransportError('expected bulk data');
+        }
+        continue;
+      }
+      emptyChunks = 0;
       done += res.length;
       progress?.call(length, done);
       parts.add(res);

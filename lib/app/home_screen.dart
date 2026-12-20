@@ -1,11 +1,14 @@
 // Home screen: device picker → device panel (status, TOC, titles,
 // transport). Mirrors webminidisc's welcome + device views at M1 scope.
 
+import 'dart:io';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../netmd/enums.dart';
+import '../netmd/flows.dart';
 import '../netmd/models.dart';
 import '../netmd/utils.dart';
 import 'app_controller.dart';
@@ -346,6 +349,13 @@ class _TrackRow extends StatelessWidget {
                 ? null
                 : () => _editTrackTitle(context, ctl, track),
           ),
+          IconButton(
+            icon: const Icon(Icons.file_download, size: 16),
+            tooltip: 'Download track',
+            onPressed: busy
+                ? null
+                : () => _dumpTrackDialog(context, ctl, track),
+          ),
         ],
       ),
     );
@@ -416,6 +426,51 @@ Future<void> _editTrackTitle(
     ),
   );
   if (ok == true) await ctl.setTrackTitles(track.index, hw.text, fw.text);
+}
+
+/// M3 dump dialog (webminidisc dump-dialog.tsx): Download / Download and
+/// convert → save dialog → file write. SP/SPM land as AEA, LP as ATRAC-WAVE.
+Future<void> _dumpTrackDialog(
+    BuildContext context, AppController ctl, NetMdTrack track) async {
+  final action = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('Download track ${track.index + 1}'),
+      content: const Text(
+          'As your device natively supports USB audio transfer, it is '
+          'possible to transfer tracks via NetMD.'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('CANCEL')),
+        TextButton(
+            onPressed: () => Navigator.pop(context, 'convert'),
+            child: const Text('DOWNLOAD AND CONVERT')),
+        FilledButton(
+            onPressed: () => Navigator.pop(context, 'raw'),
+            child: const Text('DOWNLOAD')),
+      ],
+    ),
+  );
+  if (action == null) return;
+
+  final downloaded = await ctl.downloadTrack(track.index,
+      convert: action == 'convert');
+  if (downloaded == null) return;
+
+  final fileName = createDownloadTrackName(track, downloaded.extension);
+  final save = await getSaveLocation(
+    suggestedName: fileName,
+    acceptedTypeGroups: [
+      XTypeGroup(
+        label: downloaded.extension.toUpperCase(),
+        extensions: [downloaded.extension],
+      ),
+    ],
+    confirmButtonText: 'Save',
+  );
+  if (save == null) return;
+  await File(save.path).writeAsBytes(downloaded.data);
 }
 
 /// M2 upload dialog: webminidisc convert-dialog scope — audio file +

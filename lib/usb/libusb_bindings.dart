@@ -71,6 +71,9 @@ typedef _Close = void Function(Pointer<Void>);
 typedef _ResetNative = Int32 Function(Pointer<Void>);
 typedef _Reset = int Function(Pointer<Void>);
 
+typedef _ClearHaltNative = Int32 Function(Pointer<Void>, Uint8);
+typedef _ClearHalt = int Function(Pointer<Void>, int);
+
 typedef _GetConfigurationNative = Int32 Function(
     Pointer<Void>, Pointer<Int32>);
 typedef _GetConfiguration = int Function(Pointer<Void>, Pointer<Int32>);
@@ -163,12 +166,13 @@ class UsbDeviceHandle {
     return rc;
   }
 
-  /// Bulk transfer IN on [endpoint]; returns received bytes.
+  /// Bulk transfer IN on [endpoint] (WebUSB endpoint number); returns
+  /// received bytes. libusb wants the direction bit set on IN addresses.
   Uint8List bulkIn(int endpoint, int length, {int timeoutMs = 10000}) {
     final buf = calloc<Uint8>(length);
     final transferred = calloc<Int32>();
     final rc = _lib.bulkTransfer(
-        _handle, endpoint, buf, length, transferred, timeoutMs);
+        _handle, endpoint | 0x80, buf, length, transferred, timeoutMs);
     if (rc < 0) {
       calloc.free(buf);
       calloc.free(transferred);
@@ -212,6 +216,10 @@ class UsbDeviceHandle {
 
   /// libusb_reset_device — clears device state (netmd-js finalize parity).
   int reset() => _lib.reset(_handle);
+
+  /// Clear a halted endpoint (libusb keeps stalls sticky; WebUSB recovers
+  /// on its own — a crashed run leaves the control endpoint stalled).
+  int clearHalt(int endpoint) => _lib.clearHalt(_handle, endpoint);
 }
 
 class LibusbException implements Exception {
@@ -239,6 +247,8 @@ class LibusbBindings {
     _open = _lib.lookupFunction<_OpenNative, _Open>('libusb_open');
     _close = _lib.lookupFunction<_CloseNative, _Close>('libusb_close');
     _reset = _lib.lookupFunction<_ResetNative, _Reset>('libusb_reset_device');
+    _clearHalt =
+        _lib.lookupFunction<_ClearHaltNative, _ClearHalt>('libusb_clear_halt');
     _getConfiguration = _lib
         .lookupFunction<_GetConfigurationNative, _GetConfiguration>(
             'libusb_get_configuration');
@@ -299,6 +309,7 @@ class LibusbBindings {
   late final _Open _open;
   late final _Close _close;
   late final _Reset _reset;
+  late final _ClearHalt _clearHalt;
   late final _GetConfiguration _getConfiguration;
   late final _SetConfiguration _setConfiguration;
   late final _ClaimInterface _claimInterface;
@@ -324,6 +335,9 @@ class LibusbBindings {
 
   int claimInterface(Pointer<Void> handle, int iface) =>
       _claimInterface(handle, iface);
+
+  int clearHalt(Pointer<Void> handle, int endpoint) =>
+      _clearHalt(handle, endpoint);
 
   int releaseInterface(Pointer<Void> handle, int iface) =>
       _releaseInterface(handle, iface);

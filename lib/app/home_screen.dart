@@ -1,7 +1,9 @@
 // Home screen: device picker → device panel (status, TOC, titles,
 // transport). Mirrors webminidisc's welcome + device views at M1 scope.
 
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../netmd/enums.dart';
 import '../netmd/models.dart';
@@ -200,6 +202,27 @@ class _DevicePanel extends StatelessWidget {
         ],
         const SizedBox(height: 8),
 
+        // --- upload audio --------------------------------------------------
+        Row(
+          children: [
+            OutlinedButton.icon(
+              icon: const Icon(Icons.note_add),
+              label: const Text('Add tracks'),
+              onPressed: busy || (disc?.writable ?? false)
+                  ? null
+                  : () => _uploadDialog(context, ctl),
+            ),
+            if (ctl.progressText != null) ...[
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(ctl.progressText!,
+                    style: Theme.of(context).textTheme.bodySmall),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 12),
+
         // --- transport controls -----------------------------------------
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -393,4 +416,156 @@ Future<void> _editTrackTitle(
     ),
   );
   if (ok == true) await ctl.setTrackTitles(track.index, hw.text, fw.text);
+}
+
+/// M2 upload dialog: webminidisc convert-dialog scope — audio file +
+/// recording codec (SP/MONO/LP2/LP4) + ReplayGain + encoder selection.
+Future<void> _uploadDialog(BuildContext context, AppController ctl) async {
+  const codecOptions = [
+    ('SP', 'SPS', 292),
+    ('MONO', 'SPM', 146),
+    ('LP2', 'AT3', 132),
+    ('LP4', 'AT3', 66),
+  ];
+  const audioExts = [
+    'wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'oga', 'wma', 'aiff', 'aif',
+    'mka', 'ape', 'opus', 'wv', 'mp2', 'm4b', '3gp', 'aa3',
+  ];
+
+  final picked = await openFile(
+    acceptedTypeGroups: [
+      XTypeGroup(label: 'Audio', extensions: audioExts),
+    ],
+    confirmButtonText: 'Select',
+  );
+  if (picked == null) return;
+
+  if (!context.mounted) return;
+  final result = await showDialog<_UploadResult>(
+    context: context,
+    builder: (context) => _UploadDialog(
+      defaultTitle: p.withoutExtension(p.basename(picked.path)),
+      codecOptions: codecOptions,
+    ),
+  );
+  if (result == null) return;
+  await ctl.uploadAudio(
+    path: picked.path,
+    codec: result.codec,
+    bitrate: result.bitrate,
+    replayGain: result.replayGain,
+    useRemote: result.useRemote,
+    title: result.title,
+  );
+}
+
+class _UploadResult {
+  const _UploadResult({
+    required this.codec,
+    required this.bitrate,
+    required this.replayGain,
+    required this.useRemote,
+    required this.title,
+  });
+  final String codec;
+  final int bitrate;
+  final bool replayGain;
+  final bool useRemote;
+  final String title;
+}
+
+class _UploadDialog extends StatefulWidget {
+  const _UploadDialog({
+    required this.defaultTitle,
+    required this.codecOptions,
+  });
+
+  final String defaultTitle;
+  final List<(String, String, int)> codecOptions;
+
+  @override
+  State<_UploadDialog> createState() => _UploadDialogState();
+}
+
+class _UploadDialogState extends State<_UploadDialog> {
+  late final TextEditingController _title =
+      TextEditingController(text: widget.defaultTitle);
+  int _codecIndex = 0;
+  bool _replayGain = false;
+  bool _useRemote = false;
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isAt3 = widget.codecOptions[_codecIndex].$2 == 'AT3';
+    return AlertDialog(
+      title: const Text('Add tracks'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _title,
+            decoration: const InputDecoration(labelText: 'Track title'),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: [
+              for (var i = 0; i < widget.codecOptions.length; i++)
+                ButtonSegment(
+                  value: i,
+                  label: Text(widget.codecOptions[i].$1),
+                ),
+            ],
+            selected: {_codecIndex},
+            showSelectedIcon: false,
+            onSelectionChanged: (s) => setState(() => _codecIndex = s.first),
+          ),
+          const SizedBox(height: 8),
+          CheckboxListTile(
+            dense: true,
+            value: _replayGain,
+            onChanged: (v) => setState(() => _replayGain = v ?? false),
+            title: const Text('ReplayGain'),
+          ),
+          CheckboxListTile(
+            dense: true,
+            value: _useRemote && isAt3,
+            onChanged: isAt3
+                ? (v) => setState(() => _useRemote = v ?? false)
+                : null,
+            title: const Text('Remote ATRAC encoder'),
+            subtitle: isAt3
+                ? null
+                : const Text('AT3/A3+ exports only (SP/MONO use ffmpeg)'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('CANCEL')),
+        FilledButton(
+          onPressed: () {
+            final opt = widget.codecOptions[_codecIndex];
+            Navigator.pop(
+              context,
+              _UploadResult(
+                codec: opt.$2,
+                bitrate: opt.$3,
+                replayGain: _replayGain,
+                useRemote: _useRemote && isAt3,
+                title: _title.text,
+              ),
+            );
+          },
+          child: const Text('ADD'),
+        ),
+      ],
+    );
+  }
 }

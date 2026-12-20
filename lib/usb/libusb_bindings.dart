@@ -129,7 +129,7 @@ class UsbDeviceHandle {
     required int value,
     required int index,
     required int length,
-    int timeoutMs = 1000,
+    int timeoutMs = 5000,
   }) {
     final buf = calloc<Uint8>(length);
     final rc = _lib.controlTransfer(
@@ -151,7 +151,7 @@ class UsbDeviceHandle {
     required int value,
     required int index,
     required Uint8List data,
-    int timeoutMs = 1000,
+    int timeoutMs = 5000,
   }) {
     final buf = calloc<Uint8>(data.length);
     buf.asTypedList(data.length).setAll(0, data);
@@ -164,7 +164,7 @@ class UsbDeviceHandle {
   }
 
   /// Bulk transfer IN on [endpoint]; returns received bytes.
-  Uint8List bulkIn(int endpoint, int length, {int timeoutMs = 1000}) {
+  Uint8List bulkIn(int endpoint, int length, {int timeoutMs = 10000}) {
     final buf = calloc<Uint8>(length);
     final transferred = calloc<Int32>();
     final rc = _lib.bulkTransfer(
@@ -181,8 +181,10 @@ class UsbDeviceHandle {
     return copy;
   }
 
-  /// Bulk transfer OUT on [endpoint].
-  int bulkOut(int endpoint, Uint8List data, {int timeoutMs = 1000}) {
+  /// Bulk transfer OUT on [endpoint]. Generous default: WebUSB has no
+  /// timeout and device-side writes (track upload) are slow — -7 means
+  /// TIMEOUT here.
+  int bulkOut(int endpoint, Uint8List data, {int timeoutMs = 120000}) {
     final buf = calloc<Uint8>(data.length);
     buf.asTypedList(data.length).setAll(0, data);
     final transferred = calloc<Int32>();
@@ -198,7 +200,10 @@ class UsbDeviceHandle {
     if (index == 0) return '';
     final buf = calloc<Uint8>(256);
     final len = _lib.getStringDescriptorAscii(_handle, index, buf, 256);
-    final s = len > 0 ? String.fromCharCodes(buf.asTypedList(len)) : '';
+    // Device-reported length can exceed the buffer (seen post -7 runs);
+    // clamp to avoid reading past the calloc'd 256 bytes.
+    final n = len < 0 ? 0 : (len > 256 ? 256 : len);
+    final s = n == 0 ? '' : String.fromCharCodes(buf.asTypedList(n));
     calloc.free(buf);
     return s;
   }

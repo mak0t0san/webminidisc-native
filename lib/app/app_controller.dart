@@ -3,13 +3,22 @@
 // Riverpod slices arrive with the full feature set).
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
+import '../audio/atrac3os_encoder.dart';
+import '../audio/ffmpeg_encoder.dart';
+import '../audio/remote_encoder.dart';
+import '../audio/upload_encoder.dart';
+import '../netmd/enums.dart';
 import '../netmd/flows.dart';
+import '../netmd/md_track.dart';
 import '../netmd/models.dart';
 import '../netmd/netmd_interface.dart';
 import '../netmd/transport.dart';
+import '../netmd/utils.dart';
 import '../usb/usb_device.dart';
 
 enum ConnState { disconnected, connecting, connected }
@@ -162,6 +171,95 @@ class AppController extends ChangeNotifier {
   Future<void> pause() => _run(() => _iface!.pause());
   Future<void> nextTrack() => _run(() => _iface!.nextTrack());
   Future<void> previousTrack() => _run(() => _iface!.previousTrack());
+
+  // --- upload (M2: encoders + track upload) ------------------------------
+
+  String? _progressText;
+  String? get progressText => _progressText;
+
+  /// Encode [path] and upload it as a new track. [codec] is a recording
+  /// codec family ('SPS'/'SPM'/'AT3'), [bitrate] the NetMD bitrate. Mirrors
+  /// webminidisc's upload dialog + netmd.ts upload() (MDTrack 0x400 chunks,
+  /// spMono for SPM). Status polling is paused for the duration (the netmd
+  /// reply FIFO is not mutex-protected here, unlike netmd-js asyncMutex).
+  Future<void> uploadAudio({
+    required String path,
+    required String codec,
+    required int bitrate,
+    bool replayGain = false,
+    bool useRemote = false,
+    String? title,
+  }) =>
+      _run(() async {
+        final iface = _iface!;
+        _progressText = 'Reading file...';
+        notifyListeners();
+        final bytes = await File(path).readAsBytes();
+        final fileName = p.basename(path);
+        final trackTitle =
+            sanitizeHalfWidthTitle(title ?? p.withoutExtension(fileName));
+
+        _pollTimer?.cancel();
+        try {
+          _progressText = 'Encoding...';
+          notifyListeners();
+          final data = await encodeForUpload(
+            codec: codec,
+            bitrate: bitrate,
+            source: bytes,
+            fileName: fileName,
+            enableReplayGain: replayGain,
+            useRemote: useRemote,
+            callback: ({required stage, required progress, required total}) {
+              _progressText = '${Atrac3osEncoder.userFriendlyStageName(stage) ??
+                      RemoteEncoder.userFriendlyStageName(stage) ??
+                      FfmpegEncoder.userFriendlyStageName(stage) ??
+                      stage} ($progress/$total)';
+              notifyListeners();
+            },
+          );
+
+          final wf = switch (codec) {
+            'SPS' || 'SPM' => Wireformat.pcm,
+            'AT3' => switch (bitrate) {
+                132 => Wireformat.lp2,
+                105 => Wireformat.l105kbps,
+                66 => Wireformat.lp4,
+                _ => throw ArgumentError('Invalid AT3 bitrate $bitrate'),
+              },
+            _ => throw ArgumentError('Invalid codec $codec'),
+          };
+
+          _progressText = 'Uploading...';
+          notifyListeners();
+          await prepareDownload(iface);
+          final session = MDSession(iface);
+          try {
+            await session.init();
+            final trk = MDTrack(trackTitle, wf.value, data, 0x400);
+            await session.downloadTrack(
+              trk,
+              discFormat:
+                  codec == 'SPM' ? DiscFormat.spMono.value : null,
+              progressCallback:
+                  ({required totalBytes, required writtenBytes}) {
+                _progressText =
+                    'Uploading... $writtenBytes/$totalBytes';
+                notifyListeners();
+              },
+            );
+          } finally {
+            await session.close();
+            await iface.release();
+          }
+          _progressText = null;
+          notifyListeners();
+          await _refreshToc();
+        } finally {
+          _pollTimer = Timer.periodic(
+              const Duration(milliseconds: 500), (_) => _refreshStatus());
+        }
+      });
 
   @override
   void dispose() {

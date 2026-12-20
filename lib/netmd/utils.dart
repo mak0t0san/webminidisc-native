@@ -11,6 +11,22 @@ import 'sjis.dart';
 Future<void> sleepMs(int msec) =>
     Future<void>.delayed(Duration(milliseconds: msec));
 
+/// netmd-exploits utils.findBytes: index of [needle] in [haystack] at or
+/// after [offset], or -1. (The JS char-loop is indexOf-equivalent.)
+int findBytes(Uint8List haystack, List<int> needle, [int offset = 0]) {
+  for (var i = offset; i + needle.length <= haystack.length; i++) {
+    var ok = true;
+    for (var j = 0; j < needle.length; j++) {
+      if (haystack[i + j] != needle[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
 Uint8List concatUint8Lists(List<Uint8List> parts) {
   final total = parts.fold<int>(0, (a, b) => a + b.length);
   final out = Uint8List(total);

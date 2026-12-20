@@ -13,6 +13,7 @@ import '../audio/convert.dart';
 import '../audio/ffmpeg_encoder.dart';
 import '../audio/remote_encoder.dart';
 import '../audio/upload_encoder.dart';
+import '../exploits/exploit.dart';
 import '../exploits/exploit_state.dart';
 import '../exploits/exploits.dart';
 import '../netmd/enums.dart';
@@ -38,6 +39,8 @@ class AppController extends ChangeNotifier {
   UsbManager? _manager;
   NetMdTransport? _transport;
   NetMDInterface? _iface;
+  NetMDFactoryInterface? _factory;
+  ExploitStateManager? _esm;
   Timer? _pollTimer;
 
   ConnState _connState = ConnState.disconnected;
@@ -59,6 +62,8 @@ class AppController extends ChangeNotifier {
   DeviceStatus? get status => _status;
   NetMdDisc? get disc => _disc;
   NetMDInterface? get iface => _iface;
+  NetMDFactoryInterface? get factoryIface => _factory;
+  ExploitStateManager? get exploitStateManager => _esm;
 
   void clearError() {
     _error = null;
@@ -105,12 +110,33 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
     _transport = null;
     _iface = null;
+    _factory = null;
+    _esm = null;
     _device = null;
     _disc = null;
     _status = null;
     _netMdLevel = null;
     _connState = ConnState.disconnected;
     notifyListeners();
+  }
+
+  /// Web parity (`NetMDInterface.factory` + persistent factory service):
+  /// stop → auth → ESM create, cached for the session. Deck factory-auth
+  /// state is device-side (resets on power cycle); patch slots persist.
+  Future<ExploitStateManager> _ensureFactory() async {
+    final cached = _esm;
+    if (cached != null) return cached;
+    final factory = NetMDFactoryInterface(_transport!);
+    try {
+      await _iface!.stop();
+    } catch (_) {
+      /* Ignore */
+    }
+    await factory.auth();
+    final esm = await ExploitStateManager.create(_iface!, factory);
+    _factory = factory;
+    _esm = esm;
+    return esm;
   }
 
   Future<void> _refreshStatus() async {
@@ -183,6 +209,95 @@ class AppController extends ChangeNotifier {
   Future<void> nextTrack() => _run(() => _iface!.nextTrack());
   Future<void> previousTrack() => _run(() => _iface!.previousTrack());
 
+  // --- factory/exploit actions (web netmdFactoryService parity) -----------
+
+  Exploit? _discSwap;
+  Exploit? _spSpeedup;
+  bool get discSwapDetectionLoaded => _discSwap != null;
+  bool get spSpeedupActive => _spSpeedup != null;
+
+  /// Web `readFirmware`: RAM + flash ROM slices (dram on RH1 HiMD).
+  Future<({Uint8List ram, Uint8List? rom, Uint8List? dram})?>
+      readFirmware() async {
+    ({Uint8List ram, Uint8List? rom, Uint8List? dram})? out;
+    await _run(() async {
+      _pollTimer?.cancel();
+      try {
+        final esm = await _ensureFactory();
+        final fw = FirmwareDumper(esm);
+        out = await fw.readFirmware((type, read, total) {
+          _progressText = 'Firmware $type $read/$total';
+          notifyListeners();
+        });
+        _progressText = null;
+      } finally {
+        _pollTimer = Timer.periodic(
+            const Duration(milliseconds: 500), (_) => _refreshStatus());
+      }
+    });
+    return out;
+  }
+
+  /// Web `flushUTOCCacheToDisc`: ForceTOCEdit writes the UTOC cache into the
+  /// disc TOC (raise/lower + trigger code execution).
+  Future<void> flushUtcToDisc() => _run(() async {
+        _pollTimer?.cancel();
+        try {
+          final esm = await _ensureFactory();
+          final f =
+              await esm.require('ForceTOCEdit', () => ForceTOCEdit(esm));
+          await (f as ForceTOCEdit).forceTOCEdit();
+          await _refreshToc();
+        } finally {
+          _pollTimer = Timer.periodic(
+              const Duration(milliseconds: 500), (_) => _refreshStatus());
+        }
+      });
+
+  /// Web `runTetris`: MiniTris via USBCodeExecution.
+  Future<void> runTetris() => _run(() async {
+        _pollTimer?.cancel();
+        try {
+          final esm = await _ensureFactory();
+          final t = await esm.require('Tetris', () => Tetris(esm));
+          await (t as Tetris).playTetris();
+        } finally {
+          _pollTimer = Timer.periodic(
+              const Duration(milliseconds: 500), (_) => _refreshStatus());
+        }
+      });
+
+  /// Web `setDiscSwapDetection`: loads/unloads DisableDiscDetection.
+  Future<void> setDiscSwapDetection(bool enabled) => _run(() async {
+        final esm = await _ensureFactory();
+        if (enabled) {
+          _discSwap ??= await esm.require(
+              'DisableDiscDetection', () => DisableDiscDetection(esm));
+        } else if (_discSwap != null) {
+          await esm.unload(_discSwap!);
+          _discSwap = null;
+        }
+      });
+
+  /// Web `setSPSpeedupActive`: loads/unloads PCMFasterUpload.
+  Future<void> setSpSpeedupActive(bool active) => _run(() async {
+        if (active == (_spSpeedup != null)) return;
+        final esm = await _ensureFactory();
+        if (active) {
+          _spSpeedup = await esm.require(
+              'PCMFasterUpload', () => PCMFasterUpload(esm));
+        } else {
+          await esm.unload(_spSpeedup!);
+          _spSpeedup = null;
+        }
+      });
+
+  /// Web `enterServiceMode`: EnterServiceMode via USBCodeExecution.
+  Future<void> enterServiceMode() => _run(() async {
+        final esm = await _ensureFactory();
+        await esm.require('EnterServiceMode', () => EnterServiceMode(esm));
+      });
+
   // --- upload (M2: encoders + track upload) ------------------------------
 
   String? _progressText;
@@ -243,6 +358,24 @@ class AppController extends ChangeNotifier {
 
           _progressText = 'Uploading...';
           notifyListeners();
+          // Web uploadSP: patch memory is too small for SPUpload-family
+          // patches and PCMFasterUpload together — drop the speedup for the
+          // duration of the upload, reload after.
+          final esmCached = _esm;
+          final speedupExploit = _spSpeedup;
+          if (speedupExploit != null) await esmCached!.unload(speedupExploit);
+          // Web parity (actions.ts SPM flow): decks without nativeMonoUpload
+          // (e.g. NE410) need the MonoSPUpload firmware patch for mono SP
+          // recording; the patched handler accepts the native spMono
+          // sendTrack. Web unloads it after the upload.
+          final ExploitStateManager? spmEsm =
+              codec == 'SPM' &&
+                      !(device?.deviceId?.nativeMonoUpload ?? false)
+                  ? await _ensureFactory()
+                  : null;
+          final Exploit? monoUpload = spmEsm == null
+              ? null
+              : await spmEsm.require('MonoSPUpload', () => MonoSPUpload(spmEsm));
           await prepareDownload(iface);
           final session = MDSession(iface);
           try {
@@ -262,6 +395,11 @@ class AppController extends ChangeNotifier {
           } finally {
             await session.close();
             await iface.release();
+          }
+          if (monoUpload != null) await spmEsm!.unload(monoUpload);
+          if (speedupExploit != null) {
+            _spSpeedup = await esmCached!
+                .require('PCMFasterUpload', () => PCMFasterUpload(esmCached));
           }
           _progressText = null;
           notifyListeners();
@@ -303,17 +441,7 @@ class AppController extends ChangeNotifier {
         } on NetMDNotImplemented {
           _progressText = 'Exploit download...';
           notifyListeners();
-          // Web parity (NetMDUSBService.factory / NetMDInterface.factory):
-          // stop then auth the factory interface before reading the device
-          // code.
-          final factory = NetMDFactoryInterface(_transport!);
-          try {
-            await _iface!.stop();
-          } catch (_) {
-            /* Ignore */
-          }
-          await factory.auth();
-          final esm = await ExploitStateManager.create(_iface!, factory);
+          final esm = await _ensureFactory();
           final best = getBestSuited('AtracRecovery', esm.device);
           if (best == null) {
             throw StateError(

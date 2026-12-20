@@ -262,6 +262,10 @@ class _DevicePanel extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
+        // --- factory / exploit actions (web factory-topmenu parity) --------
+        _FactorySection(ctl: ctl, busy: busy),
+        const SizedBox(height: 12),
+
         // --- track table -------------------------------------------------
         if (disc == null)
           const Padding(
@@ -476,6 +480,102 @@ Future<void> _dumpTrackDialog(
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Saved ${save.path}')),
+    );
+  }
+}
+
+/// M4 factory dump (web factory-topmenu parity): FirmwareDumper readFirmware
+/// → save ROM (flash) bytes; sha/sizes in the snackbar.
+Future<void> _dumpFirmware(BuildContext context, AppController ctl) async {
+  final fw = await ctl.readFirmware();
+  if (fw == null) return;
+  if (!context.mounted) return;
+  final save = await getSaveLocation(
+    suggestedName: 'firmware.bin',
+    acceptedTypeGroups: [
+      const XTypeGroup(label: 'BIN', extensions: ['bin']),
+    ],
+    confirmButtonText: 'Save',
+  );
+  if (save == null) return;
+  await File(save.path).writeAsBytes(fw.rom ?? fw.ram);
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+            'Firmware saved ${save.path} '
+            '(rom ${fw.rom?.length ?? 0} B, ram ${fw.ram.length} B)'),
+      ),
+    );
+  }
+}
+
+/// M4 factory section (web factory-topmenu.tsx parity): firmware dump,
+/// UTOC flush, Tetris, service mode, disc-swap-detection and SP-speedup
+/// toggles. All actions go through the shared factory session (ESM).
+class _FactorySection extends StatelessWidget {
+  const _FactorySection({required this.ctl, required this.busy});
+
+  final AppController ctl;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      leading: const Icon(Icons.construction),
+      title: const Text('Factory'),
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              icon: const Icon(Icons.memory),
+              label: const Text('Dump firmware'),
+              onPressed: busy ? null : () => _dumpFirmware(context, ctl),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.save),
+              label: const Text('Flush UTOC'),
+              onPressed: busy ? null : ctl.flushUtcToDisc,
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.videogame_asset),
+              label: const Text('Tetris'),
+              onPressed: busy ? null : ctl.runTetris,
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.settings_suggest),
+              label: const Text('Service mode'),
+              onPressed: busy ? null : ctl.enterServiceMode,
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Disc-swap detection',
+                    style: TextStyle(fontSize: 12)),
+                Switch(
+                  value: !ctl.discSwapDetectionLoaded,
+                  onChanged: busy ? null : ctl.setDiscSwapDetection,
+                ),
+              ],
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('SP speedup', style: TextStyle(fontSize: 12)),
+                Switch(
+                  value: ctl.spSpeedupActive,
+                  onChanged: busy ? null : ctl.setSpSpeedupActive,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

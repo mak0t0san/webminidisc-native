@@ -42,6 +42,23 @@ class AppController extends ChangeNotifier {
   NetMDFactoryInterface? _factory;
   ExploitStateManager? _esm;
   Timer? _pollTimer;
+  Future<void> _statusInFlight = Future<void>.value();
+
+  /// Cancel polling AND drain any in-flight status refresh: the reply FIFO
+  /// has no mutex (web parity: @asyncMutex per service method), so a refresh
+  /// already running when an action starts steals the action's reply and
+  /// readReply's len==0 loop spins forever (play/pause hang).
+  Future<void> _pausePoll() async {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    await _statusInFlight;
+  }
+
+  void _resumePoll() {
+    _statusInFlight = Future<void>.value();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 500),
+        (_) => _statusInFlight = _refreshStatus());
+  }
 
   ConnState _connState = ConnState.disconnected;
   bool _busy = false;
@@ -93,8 +110,7 @@ class AppController extends ChangeNotifier {
       _connState = ConnState.connected;
       await _refreshStatus();
       await _refreshToc();
-      _pollTimer = Timer.periodic(
-          const Duration(milliseconds: 500), (_) => _refreshStatus());
+      _resumePoll();
     } catch (e) {
       _connState = ConnState.disconnected;
       _error = 'Connect failed: $e';
@@ -184,30 +200,50 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Like [_run], but pauses the 500 ms status poll for the action's
+  /// duration: the reply FIFO has no mutex (web parity: @asyncMutex on every
+  /// service method), and a stolen reply leaves readReply's len==0 loop
+  /// spinning forever (play/pause hang).
+  Future<void> _runExclusively(Future<void> Function() action) async {
+    _busy = true;
+    _error = null;
+    await _pausePoll();
+    notifyListeners();
+    try {
+      await action();
+    } catch (e) {
+      _error = '$e';
+    }
+    _busy = false;
+    _resumePoll();
+    notifyListeners();
+  }
+
   // --- actions (webminidisc parity names) --------------------------------
 
-  Future<void> setDiscTitles(String halfWidth, String fullWidth) => _run(() async {
+  Future<void> setDiscTitles(String halfWidth, String fullWidth) =>
+      _runExclusively(() async {
         await _iface!.setDiscTitle(halfWidth);
         await _iface!.setDiscTitle(fullWidth, wchar: true);
         await _refreshToc();
       });
 
   Future<void> setTrackTitles(int track, String halfWidth, String fullWidth) =>
-      _run(() async {
+      _runExclusively(() async {
         await _iface!.setTrackTitle(track, halfWidth);
         await _iface!.setTrackTitle(track, fullWidth, wchar: true);
         await _refreshToc();
       });
 
-  Future<void> eraseDisc() => _run(() async {
+  Future<void> eraseDisc() => _runExclusively(() async {
         await _iface!.eraseDisc();
         await _refreshToc();
       });
 
-  Future<void> play() => _run(() => _iface!.play());
-  Future<void> pause() => _run(() => _iface!.pause());
-  Future<void> nextTrack() => _run(() => _iface!.nextTrack());
-  Future<void> previousTrack() => _run(() => _iface!.previousTrack());
+  Future<void> play() => _runExclusively(() => _iface!.play());
+  Future<void> pause() => _runExclusively(() => _iface!.pause());
+  Future<void> nextTrack() => _runExclusively(() => _iface!.nextTrack());
+  Future<void> previousTrack() => _runExclusively(() => _iface!.previousTrack());
 
   // --- factory/exploit actions (web netmdFactoryService parity) -----------
 
@@ -221,7 +257,7 @@ class AppController extends ChangeNotifier {
       readFirmware() async {
     ({Uint8List ram, Uint8List? rom, Uint8List? dram})? out;
     await _run(() async {
-      _pollTimer?.cancel();
+      await _pausePoll();
       try {
         final esm = await _ensureFactory();
         final fw = FirmwareDumper(esm);
@@ -231,8 +267,7 @@ class AppController extends ChangeNotifier {
         });
         _progressText = null;
       } finally {
-        _pollTimer = Timer.periodic(
-            const Duration(milliseconds: 500), (_) => _refreshStatus());
+        _resumePoll();
       }
     });
     return out;
@@ -241,7 +276,7 @@ class AppController extends ChangeNotifier {
   /// Web `flushUTOCCacheToDisc`: ForceTOCEdit writes the UTOC cache into the
   /// disc TOC (raise/lower + trigger code execution).
   Future<void> flushUtcToDisc() => _run(() async {
-        _pollTimer?.cancel();
+        await _pausePoll();
         try {
           final esm = await _ensureFactory();
           final f =
@@ -249,21 +284,19 @@ class AppController extends ChangeNotifier {
           await (f as ForceTOCEdit).forceTOCEdit();
           await _refreshToc();
         } finally {
-          _pollTimer = Timer.periodic(
-              const Duration(milliseconds: 500), (_) => _refreshStatus());
+          _resumePoll();
         }
       });
 
   /// Web `runTetris`: MiniTris via USBCodeExecution.
   Future<void> runTetris() => _run(() async {
-        _pollTimer?.cancel();
+        await _pausePoll();
         try {
           final esm = await _ensureFactory();
           final t = await esm.require('Tetris', () => Tetris(esm));
           await (t as Tetris).playTetris();
         } finally {
-          _pollTimer = Timer.periodic(
-              const Duration(milliseconds: 500), (_) => _refreshStatus());
+          _resumePoll();
         }
       });
 
@@ -325,7 +358,7 @@ class AppController extends ChangeNotifier {
         final trackTitle =
             sanitizeHalfWidthTitle(title ?? p.withoutExtension(fileName));
 
-        _pollTimer?.cancel();
+        await _pausePoll();
         try {
           _progressText = 'Encoding...';
           notifyListeners();
@@ -405,8 +438,7 @@ class AppController extends ChangeNotifier {
           notifyListeners();
           await _refreshToc();
         } finally {
-          _pollTimer = Timer.periodic(
-              const Duration(milliseconds: 500), (_) => _refreshStatus());
+          _resumePoll();
         }
       });
 
@@ -420,7 +452,7 @@ class AppController extends ChangeNotifier {
     await _run(() async {
       // Status polling shares the transport reply FIFO (no asyncMutex port);
       // pause it for the duration, like uploadAudio.
-      _pollTimer?.cancel();
+      await _pausePoll();
       try {
         Uint8List data;
         String ext;
@@ -468,8 +500,7 @@ class AppController extends ChangeNotifier {
         _progressText = null;
         notifyListeners();
       } finally {
-        _pollTimer = Timer.periodic(
-            const Duration(milliseconds: 500), (_) => _refreshStatus());
+        _resumePoll();
       }
     });
     return out;

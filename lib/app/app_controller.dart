@@ -43,21 +43,34 @@ class AppController extends ChangeNotifier {
   ExploitStateManager? _esm;
   Timer? _pollTimer;
   Future<void> _statusInFlight = Future<void>.value();
+  bool _statusRefreshPending = false;
+  bool _tocRefreshPending = false;
 
   /// Cancel polling AND drain any in-flight status refresh: the reply FIFO
   /// has no mutex (web parity: @asyncMutex per service method), so a refresh
   /// already running when an action starts steals the action's reply and
   /// readReply's len==0 loop spins forever (play/pause hang).
   Future<void> _pausePoll() async {
+    // ignore: avoid_print
+    print('[poll] pause');
     _pollTimer?.cancel();
     _pollTimer = null;
     await _statusInFlight;
+    // ignore: avoid_print
+    print('[poll] paused');
   }
 
   void _resumePoll() {
     _statusInFlight = Future<void>.value();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 500),
-        (_) => _statusInFlight = _refreshStatus());
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      // Keep _statusInFlight pointing at the actually-running refresh so
+      // _pausePoll drains it (the guard in _refreshStatus skips overlaps).
+      if (_statusRefreshPending) return;
+      _statusInFlight = _refreshStatus();
+      // Fallback: a failed/lost initial TOC load leaves disc null with no
+      // state transition to retrigger it (position is no longer in the key).
+      if (_disc == null && !_tocRefreshPending) _statusInFlight = _refreshToc();
+    });
   }
 
   ConnState _connState = ConnState.disconnected;
@@ -109,7 +122,6 @@ class AppController extends ChangeNotifier {
       _netMdLevel = level;
       _connState = ConnState.connected;
       await _refreshStatus();
-      await _refreshToc();
       _resumePoll();
     } catch (e) {
       _connState = ConnState.disconnected;
@@ -142,6 +154,8 @@ class AppController extends ChangeNotifier {
   Future<ExploitStateManager> _ensureFactory() async {
     final cached = _esm;
     if (cached != null) return cached;
+    // ignore: avoid_print
+    print('[factory] auth+create');
     final factory = NetMDFactoryInterface(_transport!);
     try {
       await _iface!.stop();
@@ -156,32 +170,62 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _refreshStatus() async {
-    final iface = _iface;
-    if (iface == null) return;
-    try {
-      final st = await getDeviceStatus(iface);
-      _status = st;
-      final key = '${st.discPresent}|${st.state}|${st.track}|'
-          '${st.time?.minute}:${st.time?.second}';
-      if (key != _lastStateKey) {
-        _lastStateKey = key;
-        // Disc (un)plug / state transition: refresh the TOC.
-        await _refreshToc();
-      }
-    } catch (e) {
-      _error = 'Status: $e';
+    // Re-entrancy guard (web parity: @asyncMutex serializes the service):
+    // during playback the position changes every tick, and an overlapping
+    // status/listContent pair desyncs the shared reply FIFO — the stuck
+    // refresh then blocks every action (readReply len==0 spins forever).
+    if (_statusRefreshPending) {
+      // ignore: avoid_print
+      print('[poll] skip (pending)');
+      return;
     }
-    notifyListeners();
+    _statusRefreshPending = true;
+    // ignore: avoid_print
+    print('[poll] start');
+    try {
+      final iface = _iface;
+      if (iface == null) return;
+      try {
+        final st = await getDeviceStatus(iface);
+        _status = st;
+        // Web parity: TOC refresh on disc/state/track transitions — NOT on
+        // position changes (playback would re-list every tick and saturate
+        // the UI thread: ~20 sync-FFI commands per listContent).
+        final key = '${st.discPresent}|${st.state}|${st.track}';
+        if (key != _lastStateKey) {
+          _lastStateKey = key;
+          // Disc (un)plug / state transition: refresh the TOC.
+          // ignore: avoid_print
+          print('[poll] toc refresh ($key)');
+          await _refreshToc();
+        }
+      } catch (e) {
+        _error = 'Status: $e';
+        // ignore: avoid_print
+        print('[poll] error $e');
+      }
+      notifyListeners();
+    } finally {
+      _statusRefreshPending = false;
+      // ignore: avoid_print
+      print('[poll] done');
+    }
   }
 
   Future<void> _refreshToc() async {
+    if (_tocRefreshPending) return;
+    _tocRefreshPending = true;
     final iface = _iface;
-    if (iface == null) return;
+    if (iface == null) {
+      _tocRefreshPending = false;
+      return;
+    }
     try {
       _disc = await listContent(iface);
     } catch (e) {
       _error = 'TOC: $e';
     }
+    _tocRefreshPending = false;
     notifyListeners();
   }
 
@@ -207,14 +251,20 @@ class AppController extends ChangeNotifier {
   Future<void> _runExclusively(Future<void> Function() action) async {
     _busy = true;
     _error = null;
+    // ignore: avoid_print
+    print('[action] start');
     await _pausePoll();
     notifyListeners();
     try {
       await action();
     } catch (e) {
       _error = '$e';
+      // ignore: avoid_print
+      print('[action] error $e');
     }
     _busy = false;
+    // ignore: avoid_print
+    print('[action] done');
     _resumePoll();
     notifyListeners();
   }
@@ -261,7 +311,10 @@ class AppController extends ChangeNotifier {
       try {
         final esm = await _ensureFactory();
         final fw = FirmwareDumper(esm);
+        // Throttle: the callback fires per 0x10 read (~46k times) — one
+        // notifyListeners rebuild each would saturate the UI thread.
         out = await fw.readFirmware((type, read, total) {
+          if (read != total && read % 0x40000 != 0) return;
           _progressText = 'Firmware $type $read/$total';
           notifyListeners();
         });

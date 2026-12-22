@@ -78,6 +78,18 @@ class NetMdTransport {
     }
   }
 
+  /// Mid-session EP0 recovery (init()'s sequence minus open): reset, clear
+  /// halts, reconfigure, re-claim. WebUSB recovers from halts on its own;
+  /// libusb wedges (-9 PIPE, -1 IO) need the explicit dance.
+  Future<void> _recoverEp0() async {
+    handle.reset();
+    handle.clearHalt(0);
+    handle.clearHalt(0x81);
+    handle.clearHalt(kBulkWriteEndpoint);
+    handle.setConfiguration(1);
+    handle.claimInterface(interfaceIndex);
+  }
+
   Future<ReplyLength> getReplyLength() async {
     for (var attempt = 0;; attempt++) {
       try {
@@ -91,23 +103,46 @@ class NetMdTransport {
         final len = data.length > 2 ? data[2] : 0;
         return ReplyLength(len, data);
       } on LibusbException catch (e) {
-        // -9 PIPE: EP0 wedge after certain factory commands. WebUSB recovers
-        // from halts on its own; libusb needs an explicit clear.
-        if (e.code != -9 || attempt >= 3) rethrow;
-        handle.clearHalt(0x81);
-        await sleepMs(_readReplyRetryIntervalInMsec);
+        // -9 PIPE: EP0 wedge after certain factory commands.
+        if (e.code == -9 && attempt < 3) {
+          handle.clearHalt(0x81);
+          await sleepMs(_readReplyRetryIntervalInMsec);
+          continue;
+        }
+        // -1 IO / -7: deeper wedge (post-upload EP0 state) — full recovery.
+        if ((e.code == -1 || e.code == -7) && attempt < 2) {
+          await _recoverEp0();
+          await sleepMs(_readReplyRetryIntervalInMsec);
+          continue;
+        }
+        rethrow;
       }
     }
   }
 
   Future<void> sendCommand(Uint8List command, {bool factory = false}) async {
-    handle.controlOut(
-      requestType: kVendorOut,
-      request: factory ? 0xFF : 0x80,
-      value: 0,
-      index: 0,
-      data: command,
-    );
+    for (var attempt = 0;; attempt++) {
+      try {
+        handle.controlOut(
+          requestType: kVendorOut,
+          request: factory ? 0xFF : 0x80,
+          value: 0,
+          index: 0,
+          data: command,
+        );
+        return;
+      } on LibusbException catch (e) {
+        if (attempt >= 2) rethrow;
+        if (e.code == -9) {
+          handle.clearHalt(0x81);
+        } else if (e.code == -1 || e.code == -7) {
+          await _recoverEp0();
+        } else {
+          rethrow;
+        }
+        await sleepMs(_readReplyRetryIntervalInMsec);
+      }
+    }
   }
 
   /// Polls reply length with doubling backoff (netmd.js _readReply).
